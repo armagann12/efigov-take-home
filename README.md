@@ -17,8 +17,8 @@ Stores residents who have called the system.
 | Column | Type | Notes |
 | --- | --- | --- |
 | `userID` | integer | Primary key |
-| `name` | text | Required, unique case-insensitive lookup in the API |
-| `phone_number` | text | Optional; in a real phone flow this would come from call metadata |
+| `name` | text | Required display name; voice lookups provide this when creating a new user |
+| `phone_number` | text | Used by the voice agent to look up existing residents |
 | `cases` | text | JSON array of related case IDs |
 
 ### `cases`
@@ -54,14 +54,20 @@ The agent starts every call with:
 Welcome to Effigov. May I learn your name?
 ```
 
-After the caller gives a name, the agent calls `lookup_user(name)`.
+After the caller gives a name, the agent asks:
+
+```text
+Thank you. May I learn your phone number?
+```
+
+After the caller gives a phone number, the agent calls `lookup_user(name, phone_number)`. The backend looks up the resident using only the phone number. If no user exists for that phone number, it creates one with the provided name and phone number.
 
 ### New User Or User With No Cases
 
 1. Agent says:
 
    ```text
-   Hi <name>, welcome to Effigov. Let's create your case. Can you provide a name for your case?
+   Welcome to Effigov. Let's create your case. Can you provide a name for your case?
    ```
 
 2. Caller gives a specific case name.
@@ -72,7 +78,7 @@ After the caller gives a name, the agent calls `lookup_user(name)`.
    ```
 
 4. Caller gives the issue description.
-5. Agent calls `create_case(user_name, case_name, description)`.
+5. Agent calls `create_case(case_name, description)`.
 6. Backend creates a case and records the conversation.
 7. Agent says:
 
@@ -85,7 +91,7 @@ After the caller gives a name, the agent calls `lookup_user(name)`.
 1. Agent says:
 
    ```text
-   Hi <name>, I found your existing cases. Would you like to create a new case or update an existing one?
+   I found your existing cases. Would you like to create a new case or update an existing one?
    ```
 
 2. If the caller chooses a new case, the agent follows the new-case flow above.
@@ -130,7 +136,7 @@ The dashboard supports:
 
 ## API Overview
 
-- `POST /users/lookup`: Look up or create a user by name.
+- `POST /users/lookup`: Look up or create a user by phone number.
 - `GET /users`: List users.
 - `GET /users/{user_id}`: Get one user.
 - `PATCH /users/{user_id}`: Update user fields.

@@ -18,8 +18,8 @@ app.add_middleware(
 
 
 class UserLookup(BaseModel):
-    name: str
-    phone_number: str | None = None
+    phone_number: str
+    name: str | None = None
 
 
 class UserUpdate(BaseModel):
@@ -87,9 +87,45 @@ def get_or_create_user(name: str, phone_number: str | None = None) -> dict:
         }
 
 
+def get_or_create_user_by_phone(phone_number: str, name: str | None = None) -> dict:
+    cleaned_phone_number = phone_number.strip()
+    if not cleaned_phone_number:
+        raise HTTPException(status_code=400, detail="Phone number is required")
+
+    cleaned_name = name.strip() if name else f"Caller {cleaned_phone_number}"
+    if not cleaned_name:
+        cleaned_name = f"Caller {cleaned_phone_number}"
+
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE phone_number = ?",
+            (cleaned_phone_number,),
+        ).fetchone()
+        if row:
+            user = user_from_row(row)
+            if name and user["name"].startswith("Caller "):
+                conn.execute(
+                    "UPDATE users SET name = ? WHERE userID = ?",
+                    (cleaned_name, user["userID"]),
+                )
+                user["name"] = cleaned_name
+            return user
+
+        cursor = conn.execute(
+            "INSERT INTO users (name, phone_number, cases) VALUES (?, ?, ?)",
+            (cleaned_name, cleaned_phone_number, "[]"),
+        )
+        return {
+            "userID": cursor.lastrowid,
+            "name": cleaned_name,
+            "phone_number": cleaned_phone_number,
+            "cases": [],
+        }
+
+
 @app.post("/users/lookup")
 def lookup_user(payload: UserLookup) -> dict:
-    user = get_or_create_user(payload.name, payload.phone_number)
+    user = get_or_create_user_by_phone(payload.phone_number, payload.name)
     return {"user": user, "has_cases": len(user["cases"]) > 0}
 
 

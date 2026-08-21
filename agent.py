@@ -1,7 +1,7 @@
 """
-Effigov voice agent: greets, collects the caller's name, then asks
+Effigov voice agent: greets, collects the caller's name and phone number, then asks
 whether they want to create a new case or update an existing one.
-Cartesia handles STT + TTS. Groq (free) handles the LLM.
+Cartesia handles STT + TTS. Google Gemini handles the LLM.
 
 Run:
     python agent.py console
@@ -15,7 +15,7 @@ import requests
 from dotenv import load_dotenv
 
 from livekit.agents import Agent, AgentSession, JobContext, RunContext, WorkerOptions, cli, function_tool
-from livekit.plugins import cartesia, openai, silero
+from livekit.plugins import cartesia, google, silero
 
 load_dotenv()
 logger = logging.getLogger("effigov-agent")
@@ -23,8 +23,9 @@ logging.basicConfig(level=logging.INFO)
 API_BASE_URL = os.getenv("EFFIGOV_API_BASE_URL", "http://localhost:8000")
 
 GREETING = "Welcome to Effigov. May I learn your name?"
+ASK_PHONE_NUMBER = "Thank you. May I learn your phone number?"
 ASK_CREATE_OR_UPDATE = (
-    "Hi {name}, I found your existing cases. Would you like to create a new case or update an existing one?"
+    "I found your existing cases. Would you like to create a new case or update an existing one?"
 )
 ASK_CASE_NAME = "Let's create your case. Can you provide a name for your case?"
 ASK_DESCRIPTION = "Please provide a description."
@@ -68,11 +69,15 @@ class EffigovAgent(Agent):
             instructions=(
                 "You are the Effigov voice assistant. Start the conversation by "
                 f"saying exactly: '{GREETING}' "
-                "As soon as the caller gives their name, call lookup_user with "
-                "exactly what they said. If lookup_user says the user has cases, "
-                f"say exactly: '{ASK_CREATE_OR_UPDATE.format(name='<name>')}' If "
-                "lookup_user says the user has no cases, say exactly: 'Hi <name>, "
-                f"welcome to Effigov. {ASK_CASE_NAME}' If the caller chooses to create a new case, "
+                f"As soon as the caller gives their name, say exactly: '{ASK_PHONE_NUMBER}' "
+                "As soon as the caller gives their phone number, call lookup_user with "
+                "the name and phone number exactly as provided. lookup_user must look up "
+                "the caller using only the phone number; the name is only used when a new "
+                "user needs to be created or a placeholder name can be replaced. If "
+                "lookup_user says the user has cases, "
+                f"say exactly: '{ASK_CREATE_OR_UPDATE}' If "
+                "lookup_user says the user has no cases, say exactly: "
+                f"'Welcome to Effigov. {ASK_CASE_NAME}' If the caller chooses to create a new case, "
                 f"do not call create_case yet. First say exactly: '{ASK_CASE_NAME}' After the "
                 "caller gives a specific case name, ask exactly: 'Please provide "
                 "a description.' Only call create_case after the caller has "
@@ -100,36 +105,41 @@ class EffigovAgent(Agent):
         asyncio.create_task(stop_application_after_goodbye(context))
 
     @function_tool()
-    async def lookup_user(self, context: RunContext, name: str) -> str:
-        """Look up or create the caller by name.
+    async def lookup_user(self, context: RunContext, name: str, phone_number: str) -> str:
+        """Look up the caller by phone number, creating them with name and phone number if needed.
 
         Args:
             name: The name the caller gave.
+            phone_number: The phone number the caller gave.
         """
-        data = api_request("POST", "/users/lookup", json={"name": name})
+        data = api_request("POST", "/users/lookup", json={"name": name, "phone_number": phone_number})
         user = data["user"]
         self.user = user
         self.conversation = [
             {"speaker": "agent", "text": GREETING},
             {"speaker": "caller", "text": name},
+            {"speaker": "agent", "text": ASK_PHONE_NUMBER},
+            {"speaker": "caller", "text": phone_number},
         ]
         logger.info("Looked up user: %s", user)
         if data["has_cases"]:
             return (
-                f"{user['name']} exists and has case IDs: {user['cases']}. "
+                f"User with phone number {user['phone_number']} exists and has case IDs: {user['cases']}. "
                 "Ask whether they want to create a new case or update an existing one."
             )
-        return f"{user['name']} is a new user or has no existing cases."
+        return f"User with phone number {user['phone_number']} is new or has no existing cases."
 
     @function_tool()
-    async def create_case(self, context: RunContext, user_name: str, case_name: str, description: str) -> str:
-        """Create a case after collecting caller name, case name, and description.
+    async def create_case(self, context: RunContext, case_name: str, description: str) -> str:
+        """Create a case after collecting caller phone number, case name, and description.
 
         Args:
-            user_name: The caller's name.
             case_name: The name/title of the case.
             description: The first case description.
         """
+        if not self.user:
+            return GREETING
+
         cleaned_case_name = case_name.strip()
         cleaned_description = description.strip()
         if not cleaned_case_name or is_generic_case_name(cleaned_case_name):
@@ -140,7 +150,12 @@ class EffigovAgent(Agent):
         case = api_request(
             "POST",
             "/cases",
-            json={"user_name": user_name, "case_name": cleaned_case_name, "description": cleaned_description},
+            json={
+                "user_name": self.user["name"],
+                "case_name": cleaned_case_name,
+                "description": cleaned_description,
+                "phone_number": self.user["phone_number"],
+            },
         )
         user_id = self.user["userID"] if self.user else case["userID"]
         conversation = [
@@ -212,10 +227,9 @@ async def entrypoint(ctx: JobContext):
     session = AgentSession(
         vad=silero.VAD.load(),
         stt=cartesia.STT(model="ink-whisper"),
-        llm=openai.LLM(
-            model="openai/gpt-oss-20b",
-            base_url="https://api.groq.com/openai/v1",
-            api_key=os.environ["GROQ_API_KEY"],
+        llm=google.LLM(
+            model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+            api_key=os.environ["GOOGLE_API_KEY"],
         ),
         tts=cartesia.TTS(model="sonic-2", voice="db6b0ed5-d5d3-463d-ae85-518a07d3c2b4"),
     )
