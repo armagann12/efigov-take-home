@@ -219,7 +219,10 @@ def get_case(case_id: int) -> dict:
 
 @app.post("/cases")
 def create_case(payload: CaseCreate) -> dict:
-    user = get_or_create_user(payload.user_name, payload.phone_number)
+    if payload.phone_number:
+        user = get_or_create_user_by_phone(payload.phone_number, payload.user_name)
+    else:
+        user = get_or_create_user(payload.user_name)
     description = [payload.description.strip()]
     if not payload.case_name.strip() or not description[0]:
         raise HTTPException(status_code=400, detail="Case name and description are required")

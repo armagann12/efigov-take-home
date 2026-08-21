@@ -62,41 +62,39 @@ Thank you. May I learn your phone number?
 
 After the caller gives a phone number, the agent calls `lookup_user(name, phone_number)`. The backend looks up the resident using only the phone number. If no user exists for that phone number, it creates one with the provided name and phone number.
 
-### New User Or User With No Cases
+The agent then asks:
 
-1. Agent says:
+```text
+How can I help you today?
+```
+
+### New Problem
+
+1. Caller describes a problem.
+2. Agent summarizes the problem and calls `create_case(case_name, description, original_request)`.
+3. The case name is short and generic, such as:
 
    ```text
-   Welcome to Effigov. Let's create your case. Can you provide a name for your case?
+   New request
    ```
 
-2. Caller gives a specific case name.
-3. Agent asks:
-
-   ```text
-   Please provide a description.
-   ```
-
-4. Caller gives the issue description.
-5. Agent calls `create_case(case_name, description)`.
-6. Backend creates a case and records the conversation.
-7. Agent says:
+4. Backend creates a case and records the conversation.
+5. Agent says:
 
    ```text
    Thank you your case has been created. Case ID: <caseID>. Have a good day.
    ```
 
-### Existing User With Cases
+### Existing Problem Or Case
 
-1. Agent says:
+1. If the caller asks about an existing problem or case, the agent asks:
 
    ```text
-   I found your existing cases. Would you like to create a new case or update an existing one?
+   Please provide your case number.
    ```
 
-2. If the caller chooses a new case, the agent follows the new-case flow above.
-3. If the caller chooses to update an existing case, the agent asks for the case number.
-4. Agent calls `get_case(case_id)`.
+2. Caller provides a case number.
+3. Agent calls `get_case(case_id)`.
 
 If the case does not exist:
 
@@ -107,13 +105,7 @@ Case does not exist.
 If the case exists:
 
 ```text
-Case ID <caseID>, case name <case name>, please tell me additional details you want to add for this case.
-```
-
-The caller gives additional details, then the agent calls `update_case(case_id, description)`. The backend appends the new note and records the conversation. The agent finishes with:
-
-```text
-Thanks I added additional description for case <caseID>. Have a great day.
+Case ID <caseID> is currently <status>. Have a good day.
 ```
 
 ## Agent Tool Safety

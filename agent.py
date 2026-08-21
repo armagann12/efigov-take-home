@@ -1,6 +1,6 @@
 """
 Effigov voice agent: greets, collects the caller's name and phone number, then asks
-whether they want to create a new case or update an existing one.
+how it can help with a new or existing case.
 Cartesia handles STT + TTS. Google Gemini handles the LLM.
 
 Run:
@@ -24,35 +24,17 @@ API_BASE_URL = os.getenv("EFFIGOV_API_BASE_URL", "http://localhost:8000")
 
 GREETING = "Welcome to Effigov. May I learn your name?"
 ASK_PHONE_NUMBER = "Thank you. May I learn your phone number?"
-ASK_CREATE_OR_UPDATE = (
-    "I found your existing cases. Would you like to create a new case or update an existing one?"
-)
-ASK_CASE_NAME = "Let's create your case. Can you provide a name for your case?"
-ASK_DESCRIPTION = "Please provide a description."
+ASK_HELP = "How can I help you today?"
+ASK_CASE_NUMBER = "Please provide your case number."
+DEFAULT_CASE_NAME = "New request"
 CASE_CREATED = "Thank you your case has been created. Case ID: {case_id}. Have a good day."
-CASE_UPDATED = "Thanks I added additional description for case {case_id}. Have a great day."
-CASE_UPDATE_DETAILS = (
-    "Case ID {case_id}, case name {case_name}, please tell me additional details you want to add for this case."
-)
-
-GENERIC_CASE_NAMES = {
-    "case",
-    "new case",
-    "create case",
-    "create a case",
-    "create new case",
-    "create a new case",
-}
+CASE_STATUS = "Case ID {case_id} is currently {status}. Have a good day."
 
 
 def api_request(method: str, path: str, **kwargs) -> dict:
     response = requests.request(method, f"{API_BASE_URL}{path}", timeout=10, **kwargs)
     response.raise_for_status()
     return response.json()
-
-
-def is_generic_case_name(case_name: str) -> bool:
-    return case_name.strip().lower() in GENERIC_CASE_NAMES
 
 
 async def stop_application_after_goodbye(context: RunContext) -> None:
@@ -73,28 +55,19 @@ class EffigovAgent(Agent):
                 "As soon as the caller gives their phone number, call lookup_user with "
                 "the name and phone number exactly as provided. lookup_user must look up "
                 "the caller using only the phone number; the name is only used when a new "
-                "user needs to be created or a placeholder name can be replaced. If "
-                "lookup_user says the user has cases, "
-                f"say exactly: '{ASK_CREATE_OR_UPDATE}' If "
-                "lookup_user says the user has no cases, say exactly: "
-                f"'Welcome to Effigov. {ASK_CASE_NAME}' If the caller chooses to create a new case, "
-                f"do not call create_case yet. First say exactly: '{ASK_CASE_NAME}' After the "
-                "caller gives a specific case name, ask exactly: 'Please provide "
-                "a description.' Only call create_case after the caller has "
-                "provided both a specific case name and a description. Then say: "
-                "'Thank you your case has been created. Case ID: <caseID>. Have a "
-                "good day.' Do not ask any follow-up questions after that. If the "
-                "caller chooses to update an existing case, ask for the case "
-                "number. "
-                "Call get_case. If it does not exist, say it does not exist and "
-                "stop. If it exists, say exactly: 'Case ID <caseID>, case name "
-                "<case name>, please tell me additional details you want to add "
-                "for this case.' Then wait for the caller to answer with the "
-                "additional details. Do not call update_case until the caller has "
-                "provided those details in a new message. After the caller gives "
-                "the additional details, call update_case and say: 'Thanks I added "
-                "additional description for case <caseID>. Have a great day.' Do "
-                "not ask any follow-up questions after that."
+                "user needs to be created or a placeholder name can be replaced. "
+                f"After lookup_user succeeds, always say exactly: '{ASK_HELP}' "
+                "If the caller describes a new problem, call create_case. Use a very short, "
+                f"generic case name like '{DEFAULT_CASE_NAME}', and summarize the caller's "
+                "problem clearly in the description. Do not ask for a case name or more "
+                "details unless the problem is too vague to summarize. After create_case, "
+                "say: 'Thank you your case has been created. Case ID: <caseID>. Have a "
+                "good day.' Do not ask follow-up questions after that. If the caller asks "
+                f"about an existing problem or existing case, say exactly: '{ASK_CASE_NUMBER}' "
+                "Then wait for the caller to provide the case number. Call get_case with "
+                "that number. If the case does not exist, say it does not exist and stop. "
+                "If it exists, tell them the case status and stop. Do not update existing "
+                "cases in this flow."
             )
         )
 
@@ -125,27 +98,26 @@ class EffigovAgent(Agent):
         if data["has_cases"]:
             return (
                 f"User with phone number {user['phone_number']} exists and has case IDs: {user['cases']}. "
-                "Ask whether they want to create a new case or update an existing one."
+                "Ask how you can help today."
             )
-        return f"User with phone number {user['phone_number']} is new or has no existing cases."
+        return f"User with phone number {user['phone_number']} is new or has no existing cases. Ask how you can help today."
 
     @function_tool()
-    async def create_case(self, context: RunContext, case_name: str, description: str) -> str:
-        """Create a case after collecting caller phone number, case name, and description.
+    async def create_case(self, context: RunContext, case_name: str, description: str, original_request: str) -> str:
+        """Create a new case from the caller's problem.
 
         Args:
-            case_name: The name/title of the case.
-            description: The first case description.
+            case_name: A very short generic case title, such as "New request".
+            description: A concise summary of the caller's problem.
+            original_request: The caller's original explanation of the problem.
         """
         if not self.user:
             return GREETING
 
-        cleaned_case_name = case_name.strip()
+        cleaned_case_name = case_name.strip() or DEFAULT_CASE_NAME
         cleaned_description = description.strip()
-        if not cleaned_case_name or is_generic_case_name(cleaned_case_name):
-            return ASK_CASE_NAME
         if not cleaned_description:
-            return ASK_DESCRIPTION
+            return ASK_HELP
 
         case = api_request(
             "POST",
@@ -160,10 +132,8 @@ class EffigovAgent(Agent):
         user_id = self.user["userID"] if self.user else case["userID"]
         conversation = [
             *self.conversation,
-            {"speaker": "agent", "text": ASK_CASE_NAME},
-            {"speaker": "caller", "text": cleaned_case_name},
-            {"speaker": "agent", "text": ASK_DESCRIPTION},
-            {"speaker": "caller", "text": cleaned_description},
+            {"speaker": "agent", "text": ASK_HELP},
+            {"speaker": "caller", "text": original_request.strip() or cleaned_description},
             {"speaker": "agent", "text": CASE_CREATED.format(case_id=case["caseID"])},
         ]
         api_request(
@@ -177,7 +147,7 @@ class EffigovAgent(Agent):
 
     @function_tool()
     async def get_case(self, context: RunContext, case_id: int) -> str:
-        """Check whether a case exists before updating it.
+        """Check whether a case exists and report its status.
 
         Args:
             case_id: The case number the caller provided.
@@ -189,35 +159,20 @@ class EffigovAgent(Agent):
                 self.finish_after_goodbye(context)
                 return "Case does not exist."
             raise
+        status_message = CASE_STATUS.format(case_id=case["caseID"], status=case["status"])
         self.remember("caller", f"Case ID {case_id}")
-        self.remember(
-            "agent",
-            CASE_UPDATE_DETAILS.format(case_id=case["caseID"], case_name=case["name"]),
-        )
-        return f"Case exists. caseID: {case['caseID']}. case name: {case['name']}."
-
-    @function_tool()
-    async def update_case(self, context: RunContext, case_id: int, description: str) -> str:
-        """Add another description entry to an existing case.
-
-        Args:
-            case_id: The case number to update.
-            description: Additional details to append to the case.
-        """
-        case = api_request("PATCH", f"/cases/{case_id}", json={"description": description})
+        self.remember("agent", status_message)
         conversation = [
-            *self.conversation,
-            {"speaker": "caller", "text": description},
-            {"speaker": "agent", "text": CASE_UPDATED.format(case_id=case["caseID"])},
+            *self.conversation
         ]
         api_request(
             "POST",
             "/conversations",
-            json={"userID": case["userID"], "conversation": conversation, "action": "Update Existing Case"},
+            json={"userID": case["userID"], "conversation": conversation, "action": "Check Case Status"},
         )
-        logger.info("Updated case: %s", case)
+        logger.info("Checked case status: %s", case)
         self.finish_after_goodbye(context)
-        return CASE_UPDATED.format(case_id=case["caseID"])
+        return status_message
 
 
 
